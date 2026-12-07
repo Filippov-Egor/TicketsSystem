@@ -377,3 +377,39 @@ categories.MapDelete("/{id:int}", [Authorize(Roles = "admin")] async (int id, Np
     var n = await c.ExecuteAsync(new CommandDefinition("DELETE FROM categories WHERE category_id=@Id", new { Id = id }, cancellationToken: ct));
     return n == 0 ? Results.NotFound() : Results.NoContent();
 });
+
+var orders = app.MapGroup("/api/orders").RequireAuthorization().WithTags("Orders");
+orders.MapPost("/", async (CreateOrderRequest request, ClaimsPrincipal user, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    if (request.TicketIds is not { Length: > 0 } || request.TicketIds.Length > 10)
+        return Results.BadRequest(new { message = "Выберите от 1 до 10 билетов." });
+    await using var c = await db.OpenConnectionAsync(ct);
+    var id = await c.ExecuteScalarAsync<int>(new CommandDefinition(
+        "SELECT create_order(@UserId, @TicketIds)", new { UserId = UserId(user), request.TicketIds }, cancellationToken: ct));
+    return Results.Created($"/api/orders/{id}", new { orderId = id, status = "created", reservationMinutes = 15 });
+});
+orders.MapPost("/{id:int}/pay", async (int id, PayOrderRequest request, ClaimsPrincipal user, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    var owns = await c.ExecuteScalarAsync<bool>(new CommandDefinition(
+        "SELECT EXISTS(SELECT 1 FROM orders WHERE order_id=@Id AND user_id=@UserId)", new { Id = id, UserId = UserId(user) }, cancellationToken: ct));
+    if (!owns) return Results.NotFound();
+    var paymentId = await c.ExecuteScalarAsync<int>(new CommandDefinition(
+        "SELECT pay_order(@Id, @PaymentSystem, @TransactionId)", new { Id = id, request.PaymentSystem, request.TransactionId }, cancellationToken: ct));
+    return Results.Ok(new { paymentId, orderId = id, status = "paid" });
+});
+orders.MapGet("/my", async (ClaimsPrincipal user, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    var rows = await c.QueryAsync(new CommandDefinition("""
+        SELECT o.order_id, o.total_amount, o.status, o.created_at,
+               COUNT(ot.ticket_id) AS ticket_count, MIN(e.title) AS event_title
+        FROM orders o
+        JOIN order_tickets ot ON ot.order_id=o.order_id
+        JOIN tickets t ON t.ticket_id=ot.ticket_id
+        JOIN events e ON e.event_id=t.event_id
+        WHERE o.user_id=@UserId
+        GROUP BY o.order_id ORDER BY o.created_at DESC;
+        """, new { UserId = UserId(user) }, cancellationToken: ct));
+    return Results.Ok(rows);
+});

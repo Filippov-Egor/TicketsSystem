@@ -25,3 +25,6 @@ public sealed record EventRequest(
 
 public sealed record EventStatusRequest(string Status);
 
+public sealed record CreateOrderRequest(int[] TicketIds);
+
+public sealed record PayOrderRequest(string PaymentSystem, string TransactionId);
