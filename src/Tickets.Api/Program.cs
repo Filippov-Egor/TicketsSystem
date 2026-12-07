@@ -74,3 +74,306 @@ app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
 
+var auth = app.MapGroup("/api/auth").WithTags("Authentication");
+
+auth.MapPost("/register", async (RegisterRequest request, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    var email = request.Email.Trim().ToLowerInvariant();
+    var role = request.Role.Trim().ToLowerInvariant();
+    if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["email"] = ["Укажите корректный email."] });
+    if (request.Password.Length < 8)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["password"] = ["Пароль должен содержать минимум 8 символов."] });
+    if (string.IsNullOrWhiteSpace(request.FullName))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["fullName"] = ["Укажите имя."] });
+    if (role is not ("buyer" or "organizer"))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["role"] = ["Допустимы роли buyer и organizer."] });
+    if (role == "organizer" && string.IsNullOrWhiteSpace(request.CompanyName))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["companyName"] = ["Для организатора укажите компанию."] });
+
+    await using var connection = await db.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
+    var userId = await connection.ExecuteScalarAsync<int>(new CommandDefinition("""
+        INSERT INTO users(email, password_hash, full_name, phone, role)
+        VALUES (@Email, @PasswordHash, @FullName, @Phone, @Role)
+        RETURNING user_id;
+        """, new
+        {
+            Email = email,
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
+            FullName = request.FullName.Trim(),
+            request.Phone,
+            Role = role
+        }, tx, cancellationToken: ct));
+    if (role == "organizer")
+    {
+        await connection.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO organizers(user_id, company_name, contact_person)
+            VALUES (@UserId, @CompanyName, @ContactPerson);
+            """, new { UserId = userId, CompanyName = request.CompanyName!.Trim(), ContactPerson = request.FullName.Trim() }, tx, cancellationToken: ct));
+    }
+    await tx.CommitAsync(ct);
+    return Results.Created($"/api/users/{userId}", new { userId, email, role });
+});
+
+auth.MapPost("/login", async (LoginRequest request, NpgsqlDataSource db, IConfiguration config, CancellationToken ct) =>
+{
+    await using var connection = await db.OpenConnectionAsync(ct);
+    var user = await connection.QuerySingleOrDefaultAsync<dynamic>(new CommandDefinition("""
+        SELECT user_id, email, password_hash, full_name, role
+        FROM users
+        WHERE email = @Email AND is_active = TRUE;
+        """, new { Email = request.Email.Trim().ToLowerInvariant() }, cancellationToken: ct));
+    if (user is null || !BCrypt.Net.BCrypt.Verify(request.Password, (string)user.password_hash))
+        return Results.Unauthorized();
+
+    var claims = new[]
+    {
+        new Claim(JwtRegisteredClaimNames.Sub, ((int)user.user_id).ToString()),
+        new Claim(JwtRegisteredClaimNames.Email, (string)user.email),
+        new Claim(ClaimTypes.Name, (string)user.full_name),
+        new Claim(ClaimTypes.Role, (string)user.role)
+    };
+    var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(config["Jwt:Key"]!));
+    var token = new JwtSecurityToken(
+        config["Jwt:Issuer"] ?? "tickets-api",
+        config["Jwt:Audience"] ?? "tickets-web",
+        claims,
+        expires: DateTime.UtcNow.AddHours(8),
+        signingCredentials: new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
+    return Results.Ok(new
+    {
+        token = new JwtSecurityTokenHandler().WriteToken(token),
+        user = new { id = (int)user.user_id, name = (string)user.full_name, role = (string)user.role }
+    });
+});
+
+var events = app.MapGroup("/api/events").WithTags("Events");
+
+events.MapGet("/", async (string? search, string? city, int? categoryId, DateTimeOffset? from, string? sort,
+    int page, int pageSize, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    page = Math.Max(page, 1);
+    pageSize = Math.Clamp(pageSize == 0 ? 12 : pageSize, 1, 50);
+    await using var connection = await db.OpenConnectionAsync(ct);
+    var rows = await connection.QueryAsync<EventSummary>(new CommandDefinition("""
+        SELECT e.event_id, e.title, e.description, e.start_datetime, e.end_datetime, e.status,
+               e.age_rating, v.name AS venue_name, v.city,
+               MIN(t.price) FILTER (WHERE t.status = 'available') AS min_price,
+               COUNT(t.ticket_id) FILTER (WHERE t.status = 'available') AS available_tickets,
+               COUNT(*) OVER() AS total_count
+        FROM events e
+        JOIN venues v ON v.venue_id = e.venue_id
+        LEFT JOIN tickets t ON t.event_id = e.event_id
+        WHERE e.status = 'published'
+          AND (@Search IS NULL OR e.title ILIKE '%' || @Search || '%' OR e.description ILIKE '%' || @Search || '%')
+          AND (@City IS NULL OR v.city ILIKE @City)
+          AND e.start_datetime >= COALESCE(@FromDate, now())
+          AND (@CategoryId IS NULL OR EXISTS (
+              SELECT 1 FROM event_categories ec WHERE ec.event_id = e.event_id AND ec.category_id = @CategoryId))
+        GROUP BY e.event_id, v.venue_id
+        ORDER BY CASE WHEN @Sort = 'price' THEN MIN(t.price) FILTER (WHERE t.status = 'available') END NULLS LAST,
+                 e.start_datetime, e.event_id
+        LIMIT @PageSize OFFSET @Offset;
+        """, new
+        {
+            Search = string.IsNullOrWhiteSpace(search) ? null : search.Trim(),
+            City = string.IsNullOrWhiteSpace(city) ? null : city.Trim(),
+            CategoryId = categoryId,
+            FromDate = from?.ToUniversalTime(),
+            Sort = sort ?? "date",
+            PageSize = pageSize,
+            Offset = (page - 1) * pageSize
+        }, cancellationToken: ct));
+    var items = rows.AsList();
+    return Results.Ok(new { items, page, pageSize, total = items.FirstOrDefault()?.TotalCount ?? 0 });
+});
+
+events.MapGet("/{id:int}", async (int id, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var connection = await db.OpenConnectionAsync(ct);
+    using var result = await connection.QueryMultipleAsync(new CommandDefinition("""
+        SELECT e.*, v.name AS venue_name, v.address, v.city, o.company_name
+        FROM events e
+        JOIN venues v ON v.venue_id = e.venue_id
+        JOIN organizers o ON o.organizer_id = e.organizer_id
+        WHERE e.event_id = @Id AND e.status = 'published';
+
+        SELECT t.ticket_id, t.price, t.status, s.name AS section_name,
+               st.row_number, st.seat_number
+        FROM tickets t
+        LEFT JOIN event_sections es ON es.event_section_id = t.event_section_id
+        LEFT JOIN sections s ON s.section_id = es.section_id
+        LEFT JOIN seats st ON st.seat_id = t.seat_id
+        WHERE t.event_id = @Id AND t.status = 'available'
+        ORDER BY s.name, st.row_number, st.seat_number
+        LIMIT 300;
+
+        SELECT c.category_id, c.name
+        FROM categories c
+        JOIN event_categories ec ON ec.category_id = c.category_id
+        WHERE ec.event_id = @Id;
+        """, new { Id = id }, cancellationToken: ct));
+    var item = await result.ReadSingleOrDefaultAsync<dynamic>();
+    if (item is null) return Results.NotFound();
+    var tickets = (await result.ReadAsync<TicketItem>()).AsList();
+    var categories = (await result.ReadAsync<dynamic>()).AsList();
+    return Results.Ok(new { item, tickets, categories });
+});
+
+events.MapPost("/", [Authorize(Roles = "organizer,admin")] async (EventRequest request, ClaimsPrincipal user,
+    NpgsqlDataSource db, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(request.Title) || request.StartDatetime <= DateTimeOffset.UtcNow)
+        return Results.BadRequest(new { message = "Нужно указать название и будущую дату начала." });
+    await using var connection = await db.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
+    var organizerId = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(
+        "SELECT organizer_id FROM organizers WHERE user_id = @UserId", new { UserId = UserId(user) }, tx, cancellationToken: ct));
+    if (organizerId is null) return Results.Forbid();
+    var eventId = await connection.ExecuteScalarAsync<int>(new CommandDefinition("""
+        INSERT INTO events(organizer_id, venue_id, title, description, start_datetime, end_datetime, age_rating)
+        VALUES (@OrganizerId, @VenueId, @Title, @Description, @StartDatetime, @EndDatetime, @AgeRating)
+        RETURNING event_id;
+        """, new { OrganizerId = organizerId, request.VenueId, Title = request.Title.Trim(), request.Description,
+            request.StartDatetime, request.EndDatetime, request.AgeRating }, tx, cancellationToken: ct));
+    if (request.CategoryIds is { Length: > 0 })
+    {
+        await connection.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO event_categories(event_id, category_id)
+            SELECT @EventId, unnest(@CategoryIds::int[])
+            ON CONFLICT DO NOTHING;
+            """, new { EventId = eventId, request.CategoryIds }, tx, cancellationToken: ct));
+    }
+    await tx.CommitAsync(ct);
+    return Results.Created($"/api/events/{eventId}", new { eventId, status = "draft" });
+});
+
+events.MapPut("/{id:int}", [Authorize(Roles = "organizer,admin")] async (int id, EventRequest request,
+    ClaimsPrincipal user, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var connection = await db.OpenConnectionAsync(ct);
+    var affected = await connection.ExecuteAsync(new CommandDefinition("""
+        UPDATE events e SET venue_id=@VenueId, title=@Title, description=@Description,
+            start_datetime=@StartDatetime, end_datetime=@EndDatetime, age_rating=@AgeRating
+        WHERE e.event_id=@Id AND e.status='draft'
+          AND (EXISTS (SELECT 1 FROM organizers o WHERE o.organizer_id=e.organizer_id AND o.user_id=@UserId)
+               OR @IsAdmin);
+        """, new { Id = id, request.VenueId, request.Title, request.Description, request.StartDatetime,
+            request.EndDatetime, request.AgeRating, UserId = UserId(user), IsAdmin = user.IsInRole("admin") }, cancellationToken: ct));
+    return affected == 0 ? Results.NotFound() : Results.NoContent();
+});
+
+events.MapPatch("/{id:int}/status", [Authorize(Roles = "organizer,admin")] async (int id, EventStatusRequest request,
+    ClaimsPrincipal user, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    if (request.Status is not ("draft" or "published" or "cancelled")) return Results.BadRequest();
+    await using var connection = await db.OpenConnectionAsync(ct);
+    var affected = await connection.ExecuteAsync(new CommandDefinition("""
+        UPDATE events e SET status=@Status
+        WHERE e.event_id=@Id
+          AND (EXISTS (SELECT 1 FROM organizers o WHERE o.organizer_id=e.organizer_id AND o.user_id=@UserId)
+               OR @IsAdmin);
+        """, new { Id = id, request.Status, UserId = UserId(user), IsAdmin = user.IsInRole("admin") }, cancellationToken: ct));
+    return affected == 0 ? Results.NotFound() : Results.NoContent();
+});
+
+events.MapPost("/{id:int}/publish", [Authorize(Roles = "organizer")] async (
+    int id, decimal price, ClaimsPrincipal user, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    if (price <= 0 || price > 99999999.99m || decimal.Round(price, 2) != price)
+        return Results.BadRequest(new { message = "Укажите положительную цену с точностью до копейки." });
+    await using var connection = await db.OpenConnectionAsync(ct);
+    await using var tx = await connection.BeginTransactionAsync(ct);
+    var changed = await connection.ExecuteAsync(new CommandDefinition("""
+        UPDATE events e SET status='published'
+        WHERE e.event_id=@Id AND e.status='draft' AND e.start_datetime > now()
+          AND EXISTS (SELECT 1 FROM organizers o WHERE o.organizer_id=e.organizer_id AND o.user_id=@UserId)
+        """, new { Id = id, UserId = UserId(user) }, tx, cancellationToken: ct));
+    if (changed == 0) return Results.Conflict(new { message = "Доступен только ваш черновик с будущей датой." });
+    await connection.ExecuteAsync(new CommandDefinition("""
+        INSERT INTO event_sections(event_id,section_id,price)
+        SELECT e.event_id,s.section_id,@Price
+        FROM events e JOIN sections s USING(venue_id)
+        WHERE e.event_id=@Id AND EXISTS (SELECT 1 FROM seats WHERE section_id=s.section_id)
+        ON CONFLICT (event_id,section_id) DO NOTHING;
+        """, new { Id = id, Price = price }, tx, cancellationToken: ct));
+    var tickets = await connection.ExecuteAsync(new CommandDefinition("""
+        INSERT INTO tickets(event_id,event_section_id,seat_id,price)
+        SELECT es.event_id,es.event_section_id,s.seat_id,es.price
+        FROM event_sections es JOIN seats s USING(section_id) WHERE es.event_id=@Id
+        ON CONFLICT (event_id,seat_id) DO NOTHING;
+        """, new { Id = id }, tx, cancellationToken: ct));
+    if (tickets == 0) return Results.Conflict(new { message = "На площадке нет новых мест для продажи." });
+    await tx.CommitAsync(ct);
+    return Results.Ok(new { tickets });
+});
+
+events.MapDelete("/{id:int}", [Authorize(Roles = "organizer,admin")] async (int id, ClaimsPrincipal user,
+    NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var connection = await db.OpenConnectionAsync(ct);
+    var affected = await connection.ExecuteAsync(new CommandDefinition("""
+        DELETE FROM events e WHERE e.event_id=@Id AND e.status='draft'
+          AND (EXISTS (SELECT 1 FROM organizers o WHERE o.organizer_id=e.organizer_id AND o.user_id=@UserId)
+               OR @IsAdmin);
+        """, new { Id = id, UserId = UserId(user), IsAdmin = user.IsInRole("admin") }, cancellationToken: ct));
+    return affected == 0 ? Results.NotFound() : Results.NoContent();
+});
+
+var venues = app.MapGroup("/api/venues").WithTags("Venues");
+venues.MapGet("/", async (NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    return Results.Ok(await c.QueryAsync(new CommandDefinition("SELECT * FROM venues ORDER BY city, name", cancellationToken: ct)));
+});
+venues.MapPost("/", [Authorize(Roles = "organizer,admin")] async (VenueRequest r, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    var id = await c.ExecuteScalarAsync<int>(new CommandDefinition("""
+        INSERT INTO venues(name,address,city,capacity,description) VALUES(@Name,@Address,@City,@Capacity,@Description)
+        RETURNING venue_id;
+        """, r, cancellationToken: ct));
+    return Results.Created($"/api/venues/{id}", new { venueId = id });
+});
+venues.MapPut("/{id:int}", [Authorize(Roles = "organizer,admin")] async (int id, VenueRequest r, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    var n = await c.ExecuteAsync(new CommandDefinition("""
+        UPDATE venues SET name=@Name,address=@Address,city=@City,capacity=@Capacity,description=@Description WHERE venue_id=@Id
+        """, new { Id = id, r.Name, r.Address, r.City, r.Capacity, r.Description }, cancellationToken: ct));
+    return n == 0 ? Results.NotFound() : Results.NoContent();
+});
+venues.MapDelete("/{id:int}", [Authorize(Roles = "admin")] async (int id, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    var n = await c.ExecuteAsync(new CommandDefinition("DELETE FROM venues WHERE venue_id=@Id", new { Id = id }, cancellationToken: ct));
+    return n == 0 ? Results.NotFound() : Results.NoContent();
+});
+
+var categories = app.MapGroup("/api/categories").WithTags("Categories");
+categories.MapGet("/", async (NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    return Results.Ok(await c.QueryAsync(new CommandDefinition("SELECT * FROM categories ORDER BY name", cancellationToken: ct)));
+});
+categories.MapPost("/", [Authorize(Roles = "organizer,admin")] async (CategoryRequest r, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    var id = await c.ExecuteScalarAsync<int>(new CommandDefinition(
+        "INSERT INTO categories(name,description) VALUES(@Name,@Description) RETURNING category_id", r, cancellationToken: ct));
+    return Results.Created($"/api/categories/{id}", new { categoryId = id });
+});
+categories.MapPut("/{id:int}", [Authorize(Roles = "organizer,admin")] async (int id, CategoryRequest r, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    var n = await c.ExecuteAsync(new CommandDefinition("UPDATE categories SET name=@Name,description=@Description WHERE category_id=@Id",
+        new { Id = id, r.Name, r.Description }, cancellationToken: ct));
+    return n == 0 ? Results.NotFound() : Results.NoContent();
+});
+categories.MapDelete("/{id:int}", [Authorize(Roles = "admin")] async (int id, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    var n = await c.ExecuteAsync(new CommandDefinition("DELETE FROM categories WHERE category_id=@Id", new { Id = id }, cancellationToken: ct));
+    return n == 0 ? Results.NotFound() : Results.NoContent();
+});
