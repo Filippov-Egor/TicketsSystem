@@ -1,0 +1,13 @@
+organizer_id,venue_id,title,description,start_datetime,end_datetime,age_rating
+1,1,Import demo: jazz evening,Live music,2030-05-01T18:00:00+03:00,2030-05-01T20:00:00+03:00,12+
+2,2,Import demo: theatre premiere,"Performance, discussion",2030-05-02T18:00:00+03:00,2030-05-02T21:00:00+03:00,16+
+1,1,Import demo: exhibition,,2030-05-03T12:00:00+03:00,,0+
+1,1,Import demo: jazz evening,Duplicate,2030-05-01T18:00:00+03:00,2030-05-01T20:00:00+03:00,12+
+1,1,,Missing title,2030-05-04T18:00:00+03:00,,12+
+abc,1,Import demo: bad organizer,Wrong type,2030-05-04T18:00:00+03:00,,12+
+1,999999,Import demo: missing venue,Missing reference,2030-05-04T18:00:00+03:00,,12+
+1,1,Import demo: bad start,Invalid date,2030-02-30T18:00:00+03:00,,12+
+1,1,Import demo: reversed dates,End before start,2030-05-04T18:00:00+03:00,2030-05-04T17:00:00+03:00,12+
+1,1,Import demo: bad age,Invalid rating,2030-05-04T18:00:00+03:00,,21+
+1,1,Import demo: missing start,Required date absent,,,12+
+1,1,Import demo: bad end,Invalid optional date,2030-05-04T18:00:00+03:00,not-a-date,12+
