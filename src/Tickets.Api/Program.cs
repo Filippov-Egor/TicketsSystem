@@ -413,3 +413,22 @@ orders.MapGet("/my", async (ClaimsPrincipal user, NpgsqlDataSource db, Cancellat
         """, new { UserId = UserId(user) }, cancellationToken: ct));
     return Results.Ok(rows);
 });
+
+app.MapPost("/api/reviews", [Authorize] async (ReviewRequest request, ClaimsPrincipal user, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    if (request.Rating is < 1 or > 5) return Results.BadRequest(new { message = "Оценка должна быть от 1 до 5." });
+    await using var c = await db.OpenConnectionAsync(ct);
+    var hasTicket = await c.ExecuteScalarAsync<bool>(new CommandDefinition("""
+        SELECT EXISTS(
+            SELECT 1 FROM orders o JOIN order_tickets ot USING(order_id) JOIN tickets t USING(ticket_id)
+            WHERE o.user_id=@UserId AND o.status='paid' AND ot.is_active AND t.event_id=@EventId);
+        """, new { UserId = UserId(user), request.EventId }, cancellationToken: ct));
+    if (!hasTicket) return Results.BadRequest(new { message = "Отзыв доступен только покупателям мероприятия." });
+    var id = await c.ExecuteScalarAsync<int>(new CommandDefinition("""
+        INSERT INTO reviews(user_id,event_id,rating,comment_text)
+        VALUES(@UserId,@EventId,@Rating,@CommentText)
+        ON CONFLICT(user_id,event_id) DO UPDATE SET rating=EXCLUDED.rating, comment_text=EXCLUDED.comment_text, created_at=now()
+        RETURNING review_id;
+        """, new { UserId = UserId(user), request.EventId, request.Rating, request.CommentText }, cancellationToken: ct));
+    return Results.Ok(new { reviewId = id });
+}).WithTags("Reviews");

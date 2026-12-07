@@ -28,3 +28,5 @@ public sealed record EventStatusRequest(string Status);
 public sealed record CreateOrderRequest(int[] TicketIds);
 
 public sealed record PayOrderRequest(string PaymentSystem, string TransactionId);
+
+public sealed record ReviewRequest(int EventId, short Rating, string? CommentText);
