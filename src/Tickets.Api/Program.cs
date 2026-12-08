@@ -432,3 +432,25 @@ app.MapPost("/api/reviews", [Authorize] async (ReviewRequest request, ClaimsPrin
         """, new { UserId = UserId(user), request.EventId, request.Rating, request.CommentText }, cancellationToken: ct));
     return Results.Ok(new { reviewId = id });
 }).WithTags("Reviews");
+
+var reports = app.MapGroup("/api/reports").RequireAuthorization(new AuthorizeAttribute { Roles = "organizer,admin" }).WithTags("Reports");
+reports.MapGet("/top-events", async (NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    return Results.Ok(await c.QueryAsync(new CommandDefinition("""
+        SELECT event_id,title,sold_tickets,revenue,average_rating,revenue_rank
+        FROM mv_event_sales_summary ORDER BY revenue DESC LIMIT 20;
+        """, cancellationToken: ct)));
+});
+reports.MapGet("/daily-sales", async (DateOnly? from, DateOnly? to, NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    return Results.Ok(await c.QueryAsync(new CommandDefinition("""
+        SELECT p.paid_at::date AS sale_date, COUNT(*) AS payments, SUM(p.amount) AS revenue,
+               SUM(SUM(p.amount)) OVER (ORDER BY p.paid_at::date) AS cumulative_revenue
+        FROM payments p WHERE p.status='succeeded'
+          AND (@FromDate IS NULL OR p.paid_at::date >= @FromDate)
+          AND (@ToDate IS NULL OR p.paid_at::date <= @ToDate)
+        GROUP BY p.paid_at::date ORDER BY sale_date;
+        """, new { FromDate = from, ToDate = to }, cancellationToken: ct)));
+});
