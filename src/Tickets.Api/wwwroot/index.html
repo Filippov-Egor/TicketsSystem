@@ -18,3 +18,35 @@
       <button class="button ghost" id="logoutBtn" hidden>Выйти</button>
     </nav>
   </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-art" aria-hidden="true"><div class="hero-ticket">✦</div></div>
+      <p class="eyebrow">Афиша мероприятий</p>
+      <h1>Есть планы<br>на вечер?</h1>
+      <p class="hero-description">Концерты, спектакли, выставки и спорт.<br>Выберите событие и забронируйте места.</p>
+      <form id="filters" class="searchbar">
+        <input id="search" aria-label="Название мероприятия" placeholder="Название мероприятия">
+        <input id="city" aria-label="Город" placeholder="Город">
+        <button class="button" type="submit">Найти</button>
+      </form>
+    </section>
+
+    <section class="content">
+      <div class="section-title">
+        <h2>Ближайшие события</h2>
+        <label class="sort">Сортировка <select id="sort"><option value="date">По дате</option><option value="price">Сначала дешевле</option></select></label>
+      </div>
+      <div id="events" class="grid"><div class="loading">Загружаем афишу…</div></div>
+      <nav class="pagination" aria-label="Страницы афиши">
+        <button id="previousPage" class="button ghost" disabled>Назад</button>
+        <span id="resultCount" role="status"></span>
+        <button id="nextPage" class="button ghost" disabled>Далее</button>
+      </nav>
+    </section>
+  </main>
+
+  <dialog id="eventDialog" class="modal wide">
+    <button class="close" data-close="eventDialog">×</button>
+    <div id="eventDetails"></div>
+  </dialog>
