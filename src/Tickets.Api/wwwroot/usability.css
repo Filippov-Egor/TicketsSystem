@@ -1,0 +1,13 @@
+[hidden] { display: none !important; }
+
+.button:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+:focus-visible { outline: 3px solid #184d3b; outline-offset: 3px; }
+.modal { max-height: calc(100dvh - 32px); }
+.toast { max-width: calc(100% - 48px); }
+
+@media (max-width: 650px) {
+    .topbar { height: auto; min-height: 72px; gap: 12px; }
+    .topbar nav { flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+    .topbar nav .link { display: inline-block; font-size: .8rem; padding: 5px; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
+}

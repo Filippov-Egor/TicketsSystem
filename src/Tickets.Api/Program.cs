@@ -454,3 +454,20 @@ reports.MapGet("/daily-sales", async (DateOnly? from, DateOnly? to, NpgsqlDataSo
         GROUP BY p.paid_at::date ORDER BY sale_date;
         """, new { FromDate = from, ToDate = to }, cancellationToken: ct)));
 });
+
+app.MapGet("/health", async (NpgsqlDataSource db, CancellationToken ct) =>
+{
+    await using var c = await db.OpenConnectionAsync(ct);
+    return await c.ExecuteScalarAsync<int>(new CommandDefinition("SELECT 1", cancellationToken: ct)) == 1
+        ? Results.Ok(new { status = "healthy" }) : Results.StatusCode(503);
+}).WithTags("System");
+
+app.MapFallbackToFile("index.html");
+app.Run();
+
+static int UserId(ClaimsPrincipal user) =>
+    int.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)
+        ?? user.FindFirstValue(JwtRegisteredClaimNames.Sub)
+        ?? throw new UnauthorizedAccessException());
+
+public partial class Program;
