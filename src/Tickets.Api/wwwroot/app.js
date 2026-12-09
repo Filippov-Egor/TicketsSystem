@@ -54,3 +54,57 @@ async function loadEvents() {
 }
 async function openEvent(id){try{const d=await api('/api/events/'+id);const e=d.item;$('#eventDetails').innerHTML=`<div class="event-head"><p class="eyebrow">${esc(e.city)} · ${date(e.start_datetime)}</p><h2>${esc(e.title)}</h2><p>${esc(e.description||'Описание появится позже.')}</p><p class="meta">${esc(e.venue_name)}, ${esc(e.address)} · организатор ${esc(e.company_name)}</p></div><h3>Выберите места</h3><div class="ticket-list">${d.tickets.length?d.tickets.map(t=>`<label class="ticket"><input type="checkbox" name="ticket" value="${t.ticketId}" data-price="${t.price}"><span><b>${esc(t.sectionName)}</b><br><small>${t.rowNumber?'ряд '+esc(t.rowNumber)+', ':''}место ${esc(t.seatNumber||'свободное')}</small><br>${money(t.price)}</span></label>`).join(''):'<p>Свободных билетов нет.</p>'}</div><div class="purchase"><b id="sum">Итого: ${money(0)}</b><button class="button" id="buyBtn" ${d.tickets.length?'':'disabled'}>Купить</button></div>`;$('#eventDialog').showModal();$$('input[name=ticket]').forEach(x=>x.onchange=()=>{$('#sum').textContent='Итого: '+money([...$$('input[name=ticket]:checked')].reduce((s,x)=>s+Number(x.dataset.price),0))});$('#buyBtn').onclick=buy}catch(e){toast(e.message)}}
 async function buy(){if(!state.token){$('#eventDialog').close();$('#authDialog').showModal();return}const ticketIds=[...$$('input[name=ticket]:checked')].map(x=>Number(x.value));if(!ticketIds.length)return toast('Выберите хотя бы один билет');try{const order=await api('/api/orders',{method:'POST',body:JSON.stringify({ticketIds})});const tx='demo-'+crypto.randomUUID();await api(`/api/orders/${order.orderId}/pay`,{method:'POST',body:JSON.stringify({paymentSystem:'demo',transactionId:tx})});$('#eventDialog').close();toast('Оплата прошла, билеты в ваших заказах');loadEvents()}catch(e){toast(e.message)}}
+
+$('#filters').onsubmit=e=>{e.preventDefault();loadEvents()};$('#authBtn').onclick=()=>$('#authDialog').showModal();$('#logoutBtn').onclick=()=>{localStorage.clear();state.token=null;state.user=null;updateNav();toast('Вы вышли')};$$('[data-close]').forEach(x=>x.onclick=()=>$('#'+x.dataset.close).close());$$('[data-show]').forEach(x=>x.onclick=()=>{const reg=x.dataset.show==='register';$('#loginForm').hidden=reg;$('#registerForm').hidden=!reg;$('#authTitle').textContent=reg?'Регистрация':'Вход';$('#authError').textContent=''});$('#registerForm [name=role]').onchange=e=>{$('#companyField').hidden=e.target.value!=='organizer'};
+$('#loginForm').onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));try{const r=await api('/api/auth/login',{method:'POST',body:JSON.stringify(f)});state.token=r.token;state.user=r.user;localStorage.setItem('token',r.token);localStorage.setItem('user',JSON.stringify(r.user));$('#authDialog').close();updateNav();toast(`Здравствуйте, ${r.user.name}`)}catch(err){$('#authError').textContent='Неверный email или пароль'}};
+$('#registerForm').onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));try{await api('/api/auth/register',{method:'POST',body:JSON.stringify(f)});toast('Аккаунт создан. Теперь войдите.');document.querySelector('[data-show=login]').click()}catch(err){$('#authError').textContent=err.message}};
+$('#organizerBtn').onclick=async()=>{try{const venues=await api('/api/venues');$('#venueSelect').innerHTML=venues.map(v=>`<option value="${v.venue_id}">${esc(v.name)} · ${esc(v.city)}</option>`).join('');$('#organizerDialog').showModal()}catch(e){toast(e.message)}};
+$('#eventForm').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const error = $('#eventFormError');
+    const button = form.querySelector('button');
+    const draft = Object.fromEntries(new FormData(form));
+    draft.venueId = Number(draft.venueId);
+    draft.startDatetime = new Date(draft.startDatetime).toISOString();
+    draft.endDatetime = draft.endDatetime ? new Date(draft.endDatetime).toISOString() : null;
+    error.textContent = '';
+    button.disabled = true;
+    try {
+        const result = await api('/api/events', { method: 'POST', body: JSON.stringify(draft) });
+        const publishForm = $('#publishForm');
+        publishForm.dataset.eventId = result.eventId;
+        $('#draftStatus').textContent = `Черновик «${draft.title}» сохранён.`;
+        form.reset();
+        form.hidden = true;
+        publishForm.hidden = false;
+        publishForm.elements.price.focus();
+    } catch (failure) {
+        error.textContent = failure.message;
+    } finally {
+        button.disabled = false;
+    }
+};
+
+$('#publishForm').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button');
+    $('#eventFormError').textContent = '';
+    button.disabled = true;
+    try {
+        const query = new URLSearchParams({ price: form.elements.price.value });
+        const result = await api(`/api/events/${form.dataset.eventId}/publish?${query}`, { method: 'POST' });
+        form.reset();
+        form.hidden = true;
+        $('#eventForm').hidden = false;
+        $('#organizerDialog').close();
+        toast(`Событие опубликовано. Билетов: ${result.tickets}`);
+        loadEvents();
+    } catch (failure) {
+        $('#eventFormError').textContent = failure.message;
+    } finally {
+        button.disabled = false;
+    }
+};
+function esc(v){return String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]))}
