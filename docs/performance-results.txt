@@ -1,5 +1,4 @@
-PostgreSQL server_version and psql output:
-16.16
+PostgreSQL 16.16
 benchmark.sql
 Timing is on.
 SELECT 100000
