@@ -108,3 +108,13 @@ $('#publishForm').onsubmit = async event => {
     }
 };
 function esc(v){return String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]))}
+$('#ordersBtn').onclick=async()=>{try{const rows=await api('/api/orders/my');$('#orders').innerHTML=rows.length?rows.map(o=>`<div class="order"><div><b>Заказ №${o.order_id}</b><br><span class="meta">${esc(o.event_title)} · ${o.ticket_count} бил.</span></div><div><span class="badge">${esc(o.status)}</span><br><b>${money(o.total_amount)}</b></div></div>`).join(''):'<p class="empty">Заказов пока нет.</p>';$('#ordersDialog').showModal()}catch(e){toast(e.message)}};
+function esc(v){return String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]))}
+$('#events').addEventListener('click', event => {
+    const button = event.target.closest('.listing-open');
+    if (button) openEvent(button.dataset.id);
+});
+$('#filters').onsubmit = event => { event.preventDefault(); page = 1; loadEvents(); };
+$('#sort').onchange = () => { page = 1; loadEvents(); };
+$('#previousPage').onclick = () => { page--; loadEvents(); };
+$('#nextPage').onclick = () => { page++; loadEvents(); };
