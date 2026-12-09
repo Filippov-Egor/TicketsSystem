@@ -118,3 +118,5 @@ $('#filters').onsubmit = event => { event.preventDefault(); page = 1; loadEvents
 $('#sort').onchange = () => { page = 1; loadEvents(); };
 $('#previousPage').onclick = () => { page--; loadEvents(); };
 $('#nextPage').onclick = () => { page++; loadEvents(); };
+
+updateNav();loadEvents();
